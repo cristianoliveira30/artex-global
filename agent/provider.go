@@ -137,15 +137,20 @@ func compactionConfig(windowTokens int) *compaction.Config {
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|deepseek (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
-//	ARTEX_LLM_BASE_URL = endpoint        (optional)
+//	ARTEX_LLM_BASE_URL = endpoint        (optional; deepseek defaults to its own API)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY / DEEPSEEK_API_KEY = credentials
+//
+// DeepSeek speaks the OpenAI chat-completions wire format, so it reuses
+// llm.FormatOpenAI under the hood; only the key, default base URL and default
+// model differ. ARTEX_LLM_BASE_URL still overrides it if you proxy the call.
 func FromEnv() (Config, bool) {
 	prov := os.Getenv("ARTEX_LLM_PROVIDER")
 	anthKey := os.Getenv("ANTHROPIC_API_KEY")
 	oaiKey := os.Getenv("OPENAI_API_KEY")
+	dsKey := os.Getenv("DEEPSEEK_API_KEY")
 
 	if prov == "" {
 		switch {
@@ -153,6 +158,8 @@ func FromEnv() (Config, bool) {
 			prov = "anthropic"
 		case oaiKey != "":
 			prov = "openai"
+		case dsKey != "":
+			prov = "deepseek"
 		default:
 			return Config{}, false
 		}
@@ -178,6 +185,15 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = "gpt-5"
 		}
+	case "deepseek":
+		c.Format = llm.FormatOpenAI
+		c.APIKey = dsKey
+		if c.BaseURL == "" {
+			c.BaseURL = deepseekBaseURL
+		}
+		if c.Model == "" {
+			c.Model = deepseekDefaultModel
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
@@ -190,6 +206,14 @@ func FromEnv() (Config, bool) {
 	}
 	return c, true
 }
+
+// DeepSeek's OpenAI-compatible endpoint and default chat model id. DeepSeek
+// renames model ids over time; override with ARTEX_LLM_MODEL / the model
+// field if "deepseek-flash" stops being current (check platform.deepseek.com).
+const (
+	deepseekBaseURL      = "https://api.deepseek.com/v1"
+	deepseekDefaultModel = "deepseek-flash"
+)
 
 // ConfigFrom builds a Config from UI-provided strings (provider defaults to
 // anthropic; model defaults per provider). Inputs are trimmed and the base URL
@@ -217,6 +241,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/responses"), "/")
 		if c.Model == "" {
 			c.Model = "gpt-5"
+		}
+	case "deepseek":
+		// OpenAI-compatible wire format; only the defaults differ.
+		c.Format = llm.FormatOpenAI
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.BaseURL == "" {
+			c.BaseURL = deepseekBaseURL
+		}
+		if c.Model == "" {
+			c.Model = deepseekDefaultModel
 		}
 	default:
 		c.Format = llm.FormatAnthropic
